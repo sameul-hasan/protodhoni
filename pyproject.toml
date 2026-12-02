@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "protodhoni"
+version = "0.1.0"
+description = "From-scratch parametric phonetic pattern finder with dual hyperspherical prototypes for open-set Bangla offensive speech detection."
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "numpy>=1.26,<3.0",
+    "scipy>=1.11",
+    "torch>=2.2",
+    "scikit-learn>=1.4",
+    "pyyaml>=6.0",
+    "matplotlib>=3.8",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

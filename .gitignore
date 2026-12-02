@@ -1,0 +1,23 @@
+# Raw dataset & original paper (never redistribute raw BAAD audio)
+BAAD A Multipurpose Dataset for Automatic Bangla Offensive Speech Recognition/
+BAAD_2023_DataInBrief.pdf
+
+# Local cache, outputs & checkpoints
+work/
+*.pt
+*.pth
+*.onnx
+*.npz
+*.wav
+*.mp3
+
+# Python & environments
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+
+# OS metadata
+.DS_Store
