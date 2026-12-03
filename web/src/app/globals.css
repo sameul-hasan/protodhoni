@@ -3,18 +3,77 @@
 @tailwind utilities;
 
 :root {
-  --bg-canvas: #f7f7f5;
+  --bg-canvas: #f6f5f0;
   --surface: #ffffff;
-  --ink: #111413;
-  --muted: #5c6360;
-  --line: #e4e4e0;
-  --accent: #0f6658;
+  --ink: #121716;
+  --muted: #5a6360;
+  --line: #e5e3dc;
+  --accent: #0d6659;
   --danger: #c53b27;
   --warn: #a65e00;
+  --target-size: 24px;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --target-size: 44px;
+  }
+
+  :where(
+    button,
+    select,
+    textarea,
+    input:not([type="checkbox"], [type="radio"]),
+    [role="button"],
+    nav a,
+    label:has(input[type="checkbox"], input[type="radio"])
+  ) {
+    min-block-size: var(--target-size);
+    min-inline-size: var(--target-size);
+  }
 }
 
 html {
   scroll-behavior: smooth;
+  scroll-padding-top: 4.25rem;
+  scroll-padding-bottom: calc(4.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+body {
+  overflow-wrap: break-word;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+p,
+li {
+  text-wrap: pretty;
+}
+
+img,
+video,
+canvas {
+  max-inline-size: 100%;
+}
+
+.surface-card {
+  background-color: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 1px 2px rgba(18, 23, 22, 0.04);
+}
+
+.mobile-bottom-nav {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+  padding-left: max(0.5rem, env(safe-area-inset-left, 0px));
+  padding-right: max(0.5rem, env(safe-area-inset-right, 0px));
+}
+
+.mobile-sheet-safe {
+  padding-bottom: max(1.25rem, env(safe-area-inset-bottom, 0px));
 }
 
 /* Accessible deferred input validation (Modern Web Guidance) */
@@ -24,7 +83,7 @@ html {
 }
 
 .field-input:user-valid {
-  border-color: #0f6658;
+  border-color: #0d6659;
 }
 
 .field-error-msg {
@@ -52,7 +111,7 @@ html {
   position: sticky;
   inset-block-start: 0;
   z-index: 1;
-  background-color: #f7f7f5;
+  background-color: #f6f5f0;
 }
 
 @container (width < 640px) {
@@ -70,11 +129,11 @@ html {
   }
 
   .leaderboard-table tbody tr {
-    margin-block-end: 0.5rem;
-    border: 1px solid #e4e4e0;
-    border-radius: 0.5rem;
+    margin-block-end: 0.6rem;
+    border: 1px solid #e5e3dc;
+    border-radius: 0.625rem;
     background: #ffffff;
-    padding: 0.65rem 0.75rem;
+    padding: 0.7rem 0.85rem;
   }
 
   .leaderboard-table tbody td,
@@ -82,8 +141,8 @@ html {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 0.3rem 0.15rem;
-    border-bottom: 1px solid #f0f0ec;
+    padding: 0.35rem 0.1rem;
+    border-bottom: 1px solid #f0efe9;
     text-align: right;
   }
 
@@ -96,7 +155,7 @@ html {
     content: attr(data-label);
     font-size: 0.75rem;
     font-weight: 500;
-    color: #5c6360;
+    color: #5a6360;
     text-align: left;
   }
 }

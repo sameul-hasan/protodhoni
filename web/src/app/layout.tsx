@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Bricolage_Grotesque, Hind_Siliguri, JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 
@@ -30,6 +30,13 @@ export const metadata: Metadata = {
   title: "ProtoDhoni — Open-Set Bangla Offensive Speech Lab",
   description:
     "In-browser ONNX acoustic inference, dialect feedback collection, and authenticated contributor leaderboard for ProtoDhoni.",
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: "#F6F5F0",
 };
 
 export default function RootLayout({

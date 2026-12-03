@@ -36,6 +36,13 @@ export default function HomePage() {
     loadSession();
   }, [loadSession]);
 
+  const handleSelectTab = (tab: AppTab) => {
+    setActiveTab(tab);
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
+  };
+
   const handleOpenAuth = (mode: "login" | "signup") => {
     setAuthModalMode(mode);
     setAuthModalOpen(true);
@@ -47,7 +54,7 @@ export default function HomePage() {
     setRefreshSignal((s) => s + 1);
   };
 
-  const handleAnalyzed = (res: AnalysisResult, wav16k: Float32Array) => {
+  const handleAnalyzed = (res: AnalysisResult | null, wav16k: Float32Array | null) => {
     setLatestResult(res);
     setLatestWav(wav16k);
   };
@@ -56,15 +63,15 @@ export default function HomePage() {
     <div className="flex min-h-screen flex-col bg-canvas">
       <Navbar
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
         user={user}
         onOpenAuth={handleOpenAuth}
         onLogout={handleLogout}
       />
 
-      <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-6 sm:px-6">
+      <main className="mx-auto w-full min-w-0 max-w-5xl flex-1 px-4 pb-24 pt-5 sm:px-6 md:pb-10 md:pt-6">
         {/* Concise Workspace Header */}
-        <div className="mb-5 flex flex-wrap items-baseline justify-between gap-2 border-b border-line pb-4">
+        <div className="mb-5 flex flex-wrap items-baseline justify-between gap-2 border-b border-line pb-3.5">
           <div>
             <h1 className="font-display text-xl font-bold tracking-tight text-ink sm:text-2xl">
               {activeTab === "test"
@@ -96,6 +103,7 @@ export default function HomePage() {
               latestWav={latestWav}
               onOpenAuth={handleOpenAuth}
               onSubmitted={() => setRefreshSignal((s) => s + 1)}
+              onViewLeaderboard={() => handleSelectTab("leaderboard")}
             />
           </div>
         )}
@@ -111,7 +119,7 @@ export default function HomePage() {
         {activeTab === "research" && <ResearchDetails />}
       </main>
 
-      <footer className="border-t border-line bg-surface py-5 text-xs text-muted">
+      <footer className="border-t border-line bg-surface pb-24 pt-5 text-xs text-muted md:pb-5">
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 px-4 sm:px-6">
           <span>ProtoDhoni · Apache-2.0 Code & Model</span>
           <span>Dataset attribution: BAAD (Hossain et al., Data in Brief 2023, CC BY 4.0)</span>

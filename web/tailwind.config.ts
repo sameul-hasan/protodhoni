@@ -15,14 +15,14 @@ const config: Config = {
         mono: ["var(--font-mono)", "monospace"],
       },
       colors: {
-        canvas: "#F7F7F5",
+        canvas: "#F6F5F0",
         surface: "#FFFFFF",
-        ink: "#111413",
-        muted: "#5C6360",
-        line: "#E4E4E0",
+        ink: "#121716",
+        muted: "#5A6360",
+        line: "#E5E3DC",
         accent: {
-          DEFAULT: "#0F6658",
-          soft: "#EEF6F4",
+          DEFAULT: "#0D6659",
+          soft: "#EAF4F1",
         },
         danger: {
           DEFAULT: "#C53B27",

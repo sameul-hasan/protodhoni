@@ -93,20 +93,36 @@ export function ResearchDetails() {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(BIBTEX_ENTRY);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(BIBTEX_ENTRY);
+      } else {
+        throw new Error("Clipboard API unavailable");
+      }
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = BIBTEX_ENTRY;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 space-y-4 sm:space-y-5">
       {/* Architecture Pipeline */}
-      <div className="rounded-xl border border-line bg-surface p-5">
+      <div className="surface-card min-w-0 overflow-hidden rounded-xl p-4 sm:p-5">
         <h2 className="font-display text-base font-bold text-ink">
           Architecture (100% From-Scratch, Zero Pretrained Weights)
         </h2>
         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="border-t-2 border-accent pt-3">
+          <div className="min-w-0 border-t-2 border-accent pt-3">
             <p className="font-mono text-[11px] text-muted">01 / FRONTEND</p>
             <h3 className="mt-1 text-sm font-bold text-ink">Parametric Gabor Filterbank</h3>
             <p className="mt-1 text-xs leading-relaxed text-muted">
@@ -114,7 +130,7 @@ export function ResearchDetails() {
               and width sigma in [1.5, 12] ms on 16 kHz waveforms.
             </p>
           </div>
-          <div className="border-t-2 border-accent pt-3">
+          <div className="min-w-0 border-t-2 border-accent pt-3">
             <p className="font-mono text-[11px] text-muted">02 / ENCODER</p>
             <h3 className="mt-1 text-sm font-bold text-ink">Multi-Scale MIL Scanner</h3>
             <p className="mt-1 text-xs leading-relaxed text-muted">
@@ -122,7 +138,7 @@ export function ResearchDetails() {
               (K=8) sub-word frames for local root scanning.
             </p>
           </div>
-          <div className="border-t-2 border-accent pt-3">
+          <div className="min-w-0 border-t-2 border-accent pt-3">
             <p className="font-mono text-[11px] text-muted">03 / HYPERSPHERES</p>
             <h3 className="mt-1 text-sm font-bold text-ink">Dual Prototypes & Repulsion</h3>
             <p className="mt-1 text-xs leading-relaxed text-muted">
@@ -130,7 +146,7 @@ export function ResearchDetails() {
               Repulsion loss to separate benign minimal pairs.
             </p>
           </div>
-          <div className="border-t-2 border-accent pt-3">
+          <div className="min-w-0 border-t-2 border-accent pt-3">
             <p className="font-mono text-[11px] text-muted">04 / CALIBRATION</p>
             <h3 className="mt-1 text-sm font-bold text-ink">Weibull EVT Tri-State JSON</h3>
             <p className="mt-1 text-xs leading-relaxed text-muted">
@@ -141,28 +157,81 @@ export function ResearchDetails() {
         </div>
       </div>
 
-      {/* Single Unified Benchmark Table */}
-      <div className="rounded-xl border border-line bg-surface p-5">
-        <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+      {/* Single Unified Benchmark Section (Mobile Cards + Desktop Table) */}
+      <div className="surface-card min-w-0 overflow-hidden rounded-xl p-4 sm:p-5">
+        <div className="mb-3.5 flex flex-col gap-1 md:flex-row md:items-baseline md:justify-between">
           <h2 className="font-display text-base font-bold text-ink">
             Verified BAAD-Clean Benchmarks
           </h2>
           <p className="font-mono text-[11px] text-muted">
-            Fold 0 McNemar vs. ResNet-18: p = 6.10e-4 · FLEURS-50 Hardened: 0.00 ABUSIVE FAPM, 0 dB
-            +18.45 pp
+            McNemar vs. ResNet-18: p = 6.10e-4 · Hardened FLEURS-50: 0.00 ABUSIVE FAPM, 0 dB +18.45
+            pp
           </p>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[640px] border-collapse text-left text-xs">
+        {/* Mobile Stacked Benchmark Cards (< 768px) */}
+        <div className="space-y-2.5 md:hidden">
+          {RESULTS_ROWS.map((row) => (
+            <div
+              key={row.model}
+              className={`rounded-lg border p-3 ${
+                row.highlight
+                  ? "border-accent/35 bg-accent-soft/45"
+                  : "border-line bg-canvas/50"
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <p className="text-xs font-semibold text-ink">{row.model}</p>
+                <span className="shrink-0 rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted">
+                  {row.params}
+                </span>
+              </div>
+              <div className="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-2 border-t border-line/70 pt-2 text-[11px]">
+                <div>
+                  <span className="block text-muted">Seen Acc</span>
+                  <span className="font-mono font-semibold tabular-nums text-ink">
+                    {row.seenAcc}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-muted">Close Reject</span>
+                  <span className="font-mono font-semibold tabular-nums text-ink">
+                    {row.closeRej}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-muted">Binary AUROC</span>
+                  <span className="font-mono font-semibold tabular-nums text-ink">
+                    {row.auroc}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-muted">Unseen Rel</span>
+                  <span className="font-mono font-semibold tabular-nums text-ink">
+                    {row.unseenRel}
+                  </span>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Desktop / Tablet Full Table (>= 768px) */}
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label="Verified BAAD-Clean benchmark comparison table"
+          className="hidden overflow-x-auto rounded-lg border border-line/70 md:block"
+        >
+          <table className="w-full border-collapse text-left text-xs">
             <thead>
-              <tr className="border-b border-line font-mono text-[11px] uppercase text-muted">
-                <th className="py-2 pr-3">Model / Protocol</th>
-                <th className="px-3 py-2 text-right">Params</th>
-                <th className="px-3 py-2 text-right">Seen Acc</th>
-                <th className="px-3 py-2 text-right">Close Reject</th>
-                <th className="px-3 py-2 text-right">AUROC</th>
-                <th className="py-2 pl-3 text-right">Unseen Rel</th>
+              <tr className="border-b border-line bg-canvas font-mono text-[11px] uppercase text-muted">
+                <th className="px-3 py-2.5">Model / Protocol</th>
+                <th className="px-3 py-2.5 text-right">Params</th>
+                <th className="px-3 py-2.5 text-right">Seen Acc</th>
+                <th className="px-3 py-2.5 text-right">Close Reject</th>
+                <th className="px-3 py-2.5 text-right">AUROC</th>
+                <th className="px-3 py-2.5 text-right">Unseen Rel</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
@@ -171,12 +240,12 @@ export function ResearchDetails() {
                   key={row.model}
                   className={row.highlight ? "bg-accent-soft/45 font-semibold text-ink" : "text-ink"}
                 >
-                  <td className="py-2 pr-3">{row.model}</td>
-                  <td className="px-3 py-2 text-right font-mono tabular-nums">{row.params}</td>
-                  <td className="px-3 py-2 text-right font-mono tabular-nums">{row.seenAcc}</td>
-                  <td className="px-3 py-2 text-right font-mono tabular-nums">{row.closeRej}</td>
-                  <td className="px-3 py-2 text-right font-mono tabular-nums">{row.auroc}</td>
-                  <td className="py-2 pl-3 text-right font-mono tabular-nums">{row.unseenRel}</td>
+                  <td className="px-3 py-2.5">{row.model}</td>
+                  <td className="px-3 py-2.5 text-right font-mono tabular-nums">{row.params}</td>
+                  <td className="px-3 py-2.5 text-right font-mono tabular-nums">{row.seenAcc}</td>
+                  <td className="px-3 py-2.5 text-right font-mono tabular-nums">{row.closeRej}</td>
+                  <td className="px-3 py-2.5 text-right font-mono tabular-nums">{row.auroc}</td>
+                  <td className="px-3 py-2.5 text-right font-mono tabular-nums">{row.unseenRel}</td>
                 </tr>
               ))}
             </tbody>
@@ -185,8 +254,8 @@ export function ResearchDetails() {
       </div>
 
       {/* Audit & Citation */}
-      <div className="grid gap-5 lg:grid-cols-2">
-        <div className="rounded-xl border border-line bg-surface p-5">
+      <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+        <div className="surface-card min-w-0 overflow-hidden rounded-xl p-4 sm:p-5">
           <h3 className="font-display text-sm font-bold text-ink">
             BAAD-Clean Audit (6 Anomalies Resolved)
           </h3>
@@ -198,19 +267,23 @@ export function ResearchDetails() {
           </ul>
         </div>
 
-        <div className="rounded-xl border border-line bg-surface p-5">
+        <div className="surface-card min-w-0 overflow-hidden rounded-xl p-4 sm:p-5">
           <div className="flex items-center justify-between gap-2">
             <h3 className="font-display text-sm font-bold text-ink">Citation & License</h3>
             <button
               type="button"
               onClick={handleCopy}
-              className="inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-2.5 py-1 font-mono text-[11px] font-medium text-ink transition hover:border-accent hover:text-accent"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-line bg-canvas px-2.5 py-1 font-mono text-[11px] font-medium text-ink transition hover:border-accent hover:text-accent"
             >
-              {copied ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
+              {copied ? (
+                <Check className="h-3 w-3 text-accent" aria-hidden="true" />
+              ) : (
+                <Copy className="h-3 w-3" aria-hidden="true" />
+              )}
               {copied ? "Copied" : "Copy BibTeX"}
             </button>
           </div>
-          <pre className="mt-2.5 overflow-x-auto rounded-lg border border-line bg-ink p-3 font-mono text-[11px] leading-relaxed text-canvas">
+          <pre className="mt-2.5 max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-ink p-3 font-mono text-[11px] leading-relaxed text-canvas">
             {BIBTEX_ENTRY}
           </pre>
         </div>
