@@ -7,9 +7,17 @@ work/
 *.pt
 *.pth
 *.onnx
+!web/public/models/protodhoni.onnx
 *.npz
 *.wav
 *.mp3
+
+# Web app build/runtime artifacts (ONNX model & WASM stay Vercel-ready via postinstall)
+web/node_modules/
+web/.next/
+web/.env.local
+web/.local_data/
+web/public/ort/
 
 # Python & environments
 .venv/

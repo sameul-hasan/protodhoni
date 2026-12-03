@@ -71,15 +71,16 @@ class ProtoDhoni(nn.Module):
 
     def forward(self, waveforms: torch.Tensor) -> dict[str, torch.Tensor]:
         feat = self.frontend(waveforms.float())
-        z_word, z_root, attn_word, attn_root = self.encoder(feat)
-        word_cos, root_cos = self.head(z_word, z_root)
+        z_word, z_root_seq, attn_word = self.encoder(feat)
+        word_cos, root_cos, root_cos_seq, attn_root = self.head(z_word, z_root_seq)
         return {
             "z_word": z_word,
-            "z_root": z_root,
+            "z_root_seq": z_root_seq,
             "attn": attn_word,
             "attn_root": attn_root,
             "word_cos": word_cos,
             "root_cos": root_cos,
+            "root_cos_seq": root_cos_seq,
         }
 
     @staticmethod

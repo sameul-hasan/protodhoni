@@ -26,39 +26,77 @@
 
 ---
 
-## Documentation
+## Documentation & Manuscript
 
-- Full Q2 journal research blueprint, mathematical formulation, evaluation protocol, and testing guide:
-  - [`docs/RESEARCH_DESIGN.md`](docs/RESEARCH_DESIGN.md)
-- Related work synthesis, research gap matrix, and verified BibTeX citations:
-  - [`docs/LITERATURE_REVIEW.md`](docs/LITERATURE_REVIEW.md)
+- Q2 journal manuscript draft (LaTeX + BibTeX):
+  - [`paper/manuscript.tex`](paper/manuscript.tex)
   - [`paper/references.bib`](paper/references.bib)
+- Hugging Face Model Card & Responsible Use Disclosure:
+  - [`MODEL_CARD.md`](MODEL_CARD.md)
+- Full research design blueprint and literature synthesis:
+  - [`docs/RESEARCH_DESIGN.md`](docs/RESEARCH_DESIGN.md)
+  - [`docs/LITERATURE_REVIEW.md`](docs/LITERATURE_REVIEW.md)
 
 ---
 
-## Planned Repository Structure
+## Verified Benchmark Highlights (`BAAD-Clean`, Apple M4 16 GB)
+
+- **Track 1 (5-Fold Speaker-Disjoint CV, All 112 Abusive Classes + 40 Close Words):**
+  - **112-Class Accuracy:** `93.61 ± 1.63%` (Macro-F1: `0.9355 ± 0.0166`)
+  - **Tri-State Abusive Recall:** `85.25 ± 4.89%` | **Close-Word Rejection:** `86.33 ± 4.01%` | **AUROC:** `0.9434 ± 0.0222`
+- **Track 2 (5-Fold Speaker-Disjoint CV, 92 Seen + 20 Unseen Slang + 40 Close Words):**
+  - **Seen Word Accuracy:** `94.02 ± 1.81%` (Macro-F1: `0.9405 ± 0.0196`)
+  - **Tri-State Seen Abusive Recall:** `87.35 ± 2.02%` | **Close-Word Rejection:** `85.25 ± 3.89%` | **AUROC:** `0.8940 ± 0.0188`
+  - **Unseen Root-Sharing Slang Recall:** `44.40 ± 10.69%` (`32.07 ± 7.84%` via `SUSPECTED_UNSEEN`) vs. `17.88 ± 7.78%` on unrelated unseen words
+- **Fold 0 Baseline Comparison (`695K` Params vs. Compact & SSL Baselines):**
+  - Significantly outperforms `DS-CNN` (`76.82%`), `BC-ResNet-4` (`74.15%`), `MatchboxNet` (`85.07%`), and `ResNet-18` (`2.82M` params: `87.86%`, McNemar $p=6.10\times 10^{-4}$) at `91.87%` with $4\times$ fewer parameters; `+ SSL Distillation` (from `Whisper-small` `99.39%` / `MMS-300M` `98.54%`) lifts close-word rejection to `91.36%`.
+- **Multi-SNR (`3–30 dB`) + Open-Speech `FLEURS` Hardening (Fold 0):**
+  - Improves clean seen accuracy (`91.87% -> 93.57%`), `5 dB` accuracy (`77.79% -> 84.34%`), `0 dB` accuracy (`51.21% -> 69.66%`), and cuts streaming `SUSPECTED_UNSEEN` false alarms on 50 held-out `FLEURS-bn` sentences by **89.0%** (`13.94 -> 1.54` FAPM) with `0` `ABUSIVE` false alarms.
+- **ONNX Edge Profile (Apple M4 CPU):** `2.692 MB`, **`0.528 ms/clip`** (`RTF = 0.00035`), PyTorch parity `1.36e-5`.
+
+---
+
+## Repository Structure
 
 ```text
 protodhoni/
 ├── README.md
+├── MODEL_CARD.md                # Model card & responsible use documentation
 ├── LICENSE                      # Apache-2.0
 ├── docs/
-│   └── RESEARCH_DESIGN.md       # Full Q2 research blueprint & testing guide
-├── configs/                     # Experiment YAML configs (Track 1, Track 2, ablations)
+│   ├── RESEARCH_DESIGN.md       # Full Q2 research blueprint & testing guide
+│   └── LITERATURE_REVIEW.md     # 35 numbered IEEE-aligned references
 ├── data_audit/                  # BAAD-Clean audit, root taxonomy, 5-fold & unseen splits
-├── src/protodhoni/              # Sinc/Gabor frontend, encoder, dual prototypes, streaming, ONNX
-├── scripts/                     # Training, 5-fold CV, ablations, SNR/fairness/FAPH, CLI inference
-└── paper/                       # Automated PNG/PDF figure & LaTeX table generators + manuscript
+├── src/protodhoni/              # Parametric Gabor frontend, encoder, dual prototypes, streaming, ONNX
+├── scripts/                     # Training, 5-fold CV, ablations, mitigation, McNemar, CLI inference
+├── tests/                       # Pytest verification suite (16/16 passing)
+└── paper/                       # Figure/table generators + Q2 LaTeX manuscript & references.bib
 ```
 
 ---
 
-## Testing Overview (Once Implemented)
+## Reproduction & Testing Commands
 
-1. **Single Clip / Live Mic Test:** Run `python scripts/infer.py --audio sample.wav` or `--mic` to inspect the structured JSON decision (`ABUSIVE` / `SUSPECTED_UNSEEN` / `NON_ABUSIVE`).
-2. **Continuous Streaming & Bleeping:** Run sliding-window inference on long recordings to verify `span_sec` timestamps and audio bleeping.
-3. **Track 1 & Track 2 Benchmarks:** Evaluate speaker-disjoint 5-fold CV (`mean ± std`), held-out unseen slang words, close-word rejection, and open Bangla False-Alarm-Per-Hour (FAPH).
-4. **Stress, Fairness & ONNX Profiling:** Evaluate across `Clean–0 dB` SNR noise, 20+ districts & gender fairness, and ONNX parity/latency on Apple M4.
+```bash
+# Run unit tests
+.venv/bin/pytest -v tests/test_protodhoni.py
+
+# Track 1 & Track 2 training / 5-fold CV
+.venv/bin/python scripts/train_protodhoni.py --track 1 --fold 0 --epochs 40 --out-dir work/cv_t1/fold_0
+.venv/bin/python scripts/train_protodhoni.py --track 2 --fold 0 --epochs 40 --out-dir work/cv_t2/fold_0
+
+# Multi-SNR + FLEURS hardened training & evaluation
+.venv/bin/python scripts/train_protodhoni.py --track 2 --fold 0 --epochs 40 --min-snr-db 3.0 --max-snr-db 30.0 --extra-negatives-dir work/external_fleurs_bn --out-dir work/ablations_t2_f0/hardened_fleurs_snr
+.venv/bin/python scripts/eval_mitigation.py
+.venv/bin/python scripts/eval_significance.py
+
+# Regenerate all figures (PNG/PDF) and LaTeX tables
+.venv/bin/python paper/generate_figures.py
+.venv/bin/python paper/generate_tables.py
+
+# Single-clip or streaming inference (+ optional bleeping)
+.venv/bin/python scripts/infer.py --checkpoint work/cv_t2/fold_0/checkpoint.pt --audio sample.wav
+```
 
 ---
 

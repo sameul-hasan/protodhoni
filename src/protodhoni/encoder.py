@@ -1,4 +1,4 @@
-"""Multi-scale dilated pattern encoder with decoupled hierarchical word & sub-word hyperspherical embeddings."""
+"""Multi-scale dilated pattern encoder with Local Multi-Instance (MIL) sub-word & word hyperspherical embeddings."""
 from __future__ import annotations
 
 import torch
@@ -83,9 +83,9 @@ class AttentiveSubWordPooling(nn.Module):
 
 
 class MultiScalePatternEncoder(nn.Module):
-    """Decoupled Dual Hierarchical Hypersphere Encoder:
-    - Sub-word branch (after block 1, receptive field ~150-300 ms) -> z_root in S^(d-1)
-    - Full-word branch (after all blocks) -> z_word in S^(d-1)
+    """Decoupled Dual Hierarchical Hypersphere Encoder with Local MIL Sub-Word Sequence:
+    - Sub-word branch -> local frame sequence z_root_seq in (B, T_sub, d) on S_r^(d-1)
+    - Full-word branch -> pooled utterance vector z_word in (B, d) on S_w^(d-1)
     """
 
     def __init__(
@@ -115,10 +115,9 @@ class MultiScalePatternEncoder(nn.Module):
             ]
         )
 
-        # Decoupled sub-word root branch
-        self.pool_root = AttentiveSubWordPooling(hidden_dim)
+        # Local frame-level projection for MIL sub-word root scanning
         self.proj_root = nn.Sequential(
-            nn.Linear(hidden_dim * 2, embed_dim, bias=False),
+            nn.Conv1d(hidden_dim, embed_dim, kernel_size=1, bias=False),
             nn.BatchNorm1d(embed_dim),
         )
 
@@ -129,19 +128,19 @@ class MultiScalePatternEncoder(nn.Module):
             nn.BatchNorm1d(embed_dim),
         )
 
-    def forward(self, feat: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    def forward(self, feat: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         h = self.stem(feat.float())
         for blk in self.sub_blocks:
             h = blk(h)
-        h_sub = h
+        h_sub = self.downsample(h)  # (B, hidden_dim, T_sub)
 
-        pooled_root, attn_root = self.pool_root(h_sub)
-        z_root = F.normalize(self.proj_root(pooled_root), p=2, dim=-1)
+        r_seq = self.proj_root(h_sub).transpose(1, 2)  # (B, T_sub, embed_dim)
+        z_root_seq = F.normalize(r_seq, p=2, dim=-1)
 
-        h_word = self.downsample(h_sub)
+        h_word = h_sub
         for blk in self.word_blocks:
             h_word = blk(h_word)
 
         pooled_word, attn_word = self.pool_word(h_word)
         z_word = F.normalize(self.proj_word(pooled_word), p=2, dim=-1)
-        return z_word, z_root, attn_word, attn_root
+        return z_word, z_root_seq, attn_word

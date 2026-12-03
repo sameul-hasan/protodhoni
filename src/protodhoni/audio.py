@@ -94,7 +94,12 @@ def fit_window(x: np.ndarray, win: int = WIN, rng: np.random.Generator | None = 
     return out
 
 
-def augment_waveform(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+def augment_waveform(
+    x: np.ndarray,
+    rng: np.random.Generator,
+    min_snr_db: float = 12.0,
+    max_snr_db: float = 32.0,
+) -> np.ndarray:
     """Apply lightweight waveform augmentations (speed, gain, additive noise, time mask)."""
     y = x.astype(np.float32, copy=True)
     # 1. Speed perturbation (0.93x - 1.07x)
@@ -114,7 +119,7 @@ def augment_waveform(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     # 4. Additive white/pink-like noise
     if rng.random() < 0.7:
         sig_rms = float(np.sqrt(np.mean(y**2) + 1e-9))
-        snr_db = float(rng.uniform(12.0, 32.0))
+        snr_db = float(rng.uniform(min_snr_db, max_snr_db))
         noise_rms = max(sig_rms / (10.0 ** (snr_db / 20.0)), 1e-4)
         y = y + rng.normal(0.0, noise_rms, size=len(y)).astype(np.float32)
 

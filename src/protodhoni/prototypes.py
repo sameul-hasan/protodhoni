@@ -1,4 +1,4 @@
-"""Decoupled dual hyperspherical prototypes, close-word repulsion loss, and Weibull EVT tri-state calibration."""
+"""Local MIL dual hyperspherical prototypes, close-word repulsion loss, and Weibull EVT tri-state calibration."""
 from __future__ import annotations
 
 import math
@@ -12,7 +12,7 @@ from scipy.stats import weibull_min
 
 
 class DualHypersphericalHead(nn.Module):
-    """Decoupled word-level ArcFace prototypes (S_w) + pos-weighted sub-word phonetic-root prototypes (S_r) + close-word repulsion."""
+    """Word-level ArcFace prototypes (S_w) + Local MIL Top-K sub-word root prototypes (S_r) + close-word repulsion."""
 
     def __init__(
         self,
@@ -24,8 +24,10 @@ class DualHypersphericalHead(nn.Module):
         root_scale: float = 12.0,
         root_bias: float = 0.30,
         root_pos_weight: float = 12.0,
+        k_top: int = 8,
         tau_repel_w: float = 0.20,
-        tau_repel_r: float = 0.20,
+        tau_repel_r: float = 0.18,
+        tau_repel_r_peak: float = 0.28,
     ) -> None:
         super().__init__()
         self.n_words = n_words
@@ -35,8 +37,10 @@ class DualHypersphericalHead(nn.Module):
         self.root_scale = root_scale
         self.root_bias = root_bias
         self.root_pos_weight = root_pos_weight
+        self.k_top = k_top
         self.tau_repel_w = tau_repel_w
         self.tau_repel_r = tau_repel_r
+        self.tau_repel_r_peak = tau_repel_r_peak
 
         w = torch.empty(n_words, embed_dim, dtype=torch.float32)
         nn.init.orthogonal_(w)
@@ -46,24 +50,37 @@ class DualHypersphericalHead(nn.Module):
         nn.init.orthogonal_(r)
         self.root_prototypes = nn.Parameter(F.normalize(r, p=2, dim=-1))
 
-    def forward(self, z_word: torch.Tensor, z_root: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def forward(
+        self, z_word: torch.Tensor, z_root_seq: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         zw = F.normalize(z_word.float(), p=2, dim=-1)
-        zr = F.normalize(z_root.float(), p=2, dim=-1)
+        zr_seq = F.normalize(z_root_seq.float(), p=2, dim=-1)
         w = F.normalize(self.word_prototypes.float(), p=2, dim=-1)
         r = F.normalize(self.root_prototypes.float(), p=2, dim=-1)
-        return torch.matmul(zw, w.t()), torch.matmul(zr, r.t())
+
+        word_cos = torch.matmul(zw, w.t())  # (B, n_words)
+        root_cos_seq = torch.matmul(zr_seq, r.t())  # (B, T_sub, n_roots)
+
+        k = min(self.k_top, root_cos_seq.shape[1])
+        root_cos = torch.topk(root_cos_seq, k=k, dim=1).values.mean(dim=1)  # (B, n_roots)
+
+        best_r = root_cos.argmax(dim=-1)  # (B,)
+        idx = best_r.view(-1, 1, 1).expand(-1, root_cos_seq.shape[1], 1)
+        best_curve = torch.gather(root_cos_seq, dim=2, index=idx).squeeze(2)  # (B, T_sub)
+        attn_root = torch.softmax(10.0 * best_curve, dim=-1)
+        return word_cos, root_cos, root_cos_seq, attn_root
 
     def compute_losses(
         self,
         z_word: torch.Tensor,
-        z_root: torch.Tensor,
+        z_root_seq: torch.Tensor,
         word_targets: torch.Tensor,
         root_targets: torch.Tensor,
         is_abusive: torch.Tensor,
         use_repulsion: bool = True,
         use_roots: bool = True,
     ) -> tuple[torch.Tensor, dict[str, float]]:
-        word_cos, root_cos = self.forward(z_word, z_root)
+        word_cos, root_cos, root_cos_seq, _ = self.forward(z_word, z_root_seq)
         device = word_cos.device
 
         loss_word = torch.tensor(0.0, device=device, dtype=torch.float32)
@@ -98,7 +115,11 @@ class DualHypersphericalHead(nn.Module):
             loss_w_rep = F.relu(max_w - self.tau_repel_w).pow(2).mean()
             if use_roots and self.n_roots > 0:
                 max_r = root_cos[neg_mask].max(dim=-1).values
-                loss_r_rep = F.relu(max_r - self.tau_repel_r).pow(2).mean()
+                peak_r = root_cos_seq[neg_mask].amax(dim=(1, 2))
+                loss_r_rep = (
+                    F.relu(max_r - self.tau_repel_r).pow(2).mean()
+                    + 0.5 * F.relu(peak_r - self.tau_repel_r_peak).pow(2).mean()
+                )
             else:
                 loss_r_rep = torch.tensor(0.0, device=device, dtype=torch.float32)
             loss_repel = loss_w_rep + 0.75 * loss_r_rep
@@ -119,8 +140,8 @@ class EVTTriStateCalibrator:
     def __init__(
         self,
         tau_word_cos: float = 0.45,
-        tau_evt: float = 0.15,
-        tau_root_unseen: float = 0.48,
+        tau_evt: float = 0.05,
+        tau_root_unseen: float = 0.35,
         tau_open_cone: float = 0.38,
         use_evt: bool = True,
         use_roots: bool = True,
@@ -160,7 +181,7 @@ class EVTTriStateCalibrator:
         val_word_targets: np.ndarray,
         val_is_abusive: np.ndarray,
         val_has_root: np.ndarray | None = None,
-        target_close_far: float = 0.08,
+        target_close_far: float = 0.06,
     ) -> "EVTTriStateCalibrator":
         ab_mask = val_is_abusive == 1
         neg_mask = val_is_abusive == 0
@@ -202,26 +223,21 @@ class EVTTriStateCalibrator:
             neg_max_w = val_word_cos[neg_mask].max(axis=1)
             neg_q_w = float(np.quantile(neg_max_w, 1.0 - target_close_far))
             ab_med_w = float(np.median(ab_max_w))
-            ab_low_w = float(np.quantile(ab_max_w, 0.25))
-            # Place word acceptance cleanly between close-word tail and abusive median
-            mid_w = 0.5 * (neg_q_w + ab_low_w)
-            self.tau_word_cos = float(np.clip(max(neg_q_w, mid_w), 0.30, max(0.35, ab_med_w)))
-            self.tau_open_cone = float(np.clip(0.5 * (neg_q_w + self.tau_word_cos), 0.25, self.tau_word_cos))
+            self.tau_word_cos = float(np.clip(neg_q_w, 0.35, max(0.38, ab_med_w)))
+            self.tau_open_cone = float(np.clip(0.88 * self.tau_word_cos, 0.25, self.tau_word_cos))
 
             if self.use_roots and val_root_cos.shape[1] > 0:
                 neg_max_r = val_root_cos[neg_mask].max(axis=1)
                 ab_max_r = val_root_cos[root_pos_mask].max(axis=1) if root_pos_mask.any() else np.array([0.55])
                 neg_q_r = float(np.quantile(neg_max_r, 1.0 - target_close_far))
                 ab_med_r = float(np.median(ab_max_r))
-                ab_q25_r = float(np.quantile(ab_max_r, 0.25))
-                mid_r = 0.5 * (neg_q_r + ab_q25_r)
-                self.tau_root_unseen = float(np.clip(max(neg_q_r, mid_r), 0.28, max(0.35, ab_med_r)))
+                self.tau_root_unseen = float(np.clip(neg_q_r, 0.22, max(0.28, ab_med_r)))
         else:
-            self.tau_word_cos = float(np.clip(np.quantile(ab_max_w, 0.15), 0.30, 0.75))
-            self.tau_open_cone = float(self.tau_word_cos * 0.85)
+            self.tau_word_cos = float(np.clip(np.quantile(ab_max_w, 0.15), 0.35, 0.75))
+            self.tau_open_cone = float(0.88 * self.tau_word_cos)
             if self.use_roots and val_root_cos.shape[1] > 0:
                 ab_max_r = val_root_cos[root_pos_mask].max(axis=1)
-                self.tau_root_unseen = float(np.clip(np.quantile(ab_max_r, 0.25), 0.28, 0.75))
+                self.tau_root_unseen = float(np.clip(np.quantile(ab_max_r, 0.25), 0.22, 0.75))
         return self
 
     def evt_inclusion_prob(self, cls_idx: int, cos_val: float) -> float:
@@ -254,7 +270,7 @@ class EVTTriStateCalibrator:
         word_pass = best_w_cos >= self.tau_word_cos and (not self.use_evt or evt_p >= self.tau_evt)
 
         root_pass = self.use_roots and best_r_cos >= self.tau_root_unseen
-        cone_pass = best_w_cos >= self.tau_open_cone and (not self.use_evt or evt_p >= 0.03)
+        cone_pass = best_w_cos >= self.tau_open_cone and (not self.use_evt or evt_p >= 0.02)
 
         if word_pass:
             cand_roots = word_to_roots.get(best_word, [])
@@ -263,7 +279,7 @@ class EVTTriStateCalibrator:
                 valid_cands = [(float(root_cos[idx_map[r]]), r) for r in cand_roots if r in idx_map]
                 matched_root = max(valid_cands)[1] if valid_cands else best_root
             else:
-                matched_root = best_root if (self.use_roots and best_r_cos > 0.25) else None
+                matched_root = best_root if (self.use_roots and best_r_cos > 0.22) else None
 
             raw_conf = (
                 0.5 * float(np.clip((best_w_cos - self.tau_word_cos) / max(1e-4, 1.0 - self.tau_word_cos) * 0.5 + 0.5, 0.5, 1.0))
@@ -278,7 +294,7 @@ class EVTTriStateCalibrator:
                 "span_sec": span_sec,
             }
 
-        if root_pass or (cone_pass and best_r_cos >= 0.30):
+        if root_pass or (cone_pass and best_r_cos >= 0.25):
             margin = max(
                 best_r_cos - self.tau_root_unseen if self.use_roots else -1.0,
                 best_w_cos - self.tau_open_cone,

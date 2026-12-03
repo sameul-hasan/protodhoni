@@ -70,13 +70,13 @@ def test_protodhoni_forward_and_losses(frontend_type: str, use_repulsion: bool, 
 
     out = model(x)
     assert out["z_word"].shape == (4, 192)
-    assert out["z_root"].shape == (4, 192)
+    assert out["z_root_seq"].dim() == 3 and out["z_root_seq"].shape[0] == 4 and out["z_root_seq"].shape[2] == 192
     assert torch.allclose(out["z_word"].norm(dim=-1), torch.ones(4), atol=1e-4)
-    assert torch.allclose(out["z_root"].norm(dim=-1), torch.ones(4), atol=1e-4)
+    assert torch.allclose(out["z_root_seq"].norm(dim=-1), torch.ones(4, out["z_root_seq"].shape[1]), atol=1e-4)
 
     loss, stats = model.head.compute_losses(
         out["z_word"],
-        out["z_root"],
+        out["z_root_seq"],
         word_tgt,
         root_tgt,
         is_ab,
@@ -169,3 +169,52 @@ def test_baad_clean_splits_and_audit_invariants() -> None:
         for j in range(i + 1, 5):
             assert fold_spks[i].isdisjoint(fold_spks[j])
     assert len(splits["speaker_to_fold"]) == 83
+
+
+def test_mil_root_scanning_gradients() -> None:
+    model = ProtoDhoni(word_names=["চুদা", "গাধা"], root_names=ROOT_NAMES)
+    x = torch.randn(3, WIN)
+    out = model(x)
+    assert out["root_cos_seq"].shape == (3, 75, len(ROOT_NAMES))
+    assert out["root_cos"].shape == (3, len(ROOT_NAMES))
+    assert out["attn_root"].shape == (3, 75)
+    assert torch.allclose(out["attn_root"].sum(dim=-1), torch.ones(3), atol=1e-4)
+
+    word_tgt = torch.tensor([0, 1, -1], dtype=torch.long)
+    root_tgt = torch.zeros(3, len(ROOT_NAMES), dtype=torch.float32)
+    root_tgt[0, 0] = 1.0
+    is_ab = torch.tensor([1, 1, 0], dtype=torch.long)
+    loss, _ = model.head.compute_losses(out["z_word"], out["z_root_seq"], word_tgt, root_tgt, is_ab)
+    loss.backward()
+    assert model.head.root_prototypes.grad is not None
+    assert model.head.root_prototypes.grad.abs().sum() > 0
+
+
+@pytest.mark.parametrize("model_name", ["dscnn", "matchboxnet", "bcresnet", "resnet18"])
+def test_compact_neural_baselines(model_name: str) -> None:
+    from protodhoni.baselines import build_baseline
+
+    net = build_baseline(model_name, n_classes=10)
+    x = torch.randn(2, WIN)
+    logits, emb = net(x)
+    assert logits.shape == (2, 10)
+    assert emb.ndim == 2 and emb.shape[0] == 2
+    loss = logits.pow(2).mean()
+    loss.backward()
+    assert torch.isfinite(loss)
+
+
+def test_onnx_export_and_parity(tmp_path: Path) -> None:
+    from protodhoni.export_onnx import export_and_profile
+
+    model = ProtoDhoni(word_names=["চুদা", "গাধা"], root_names=ROOT_NAMES)
+    ckpt = tmp_path / "ckpt.pt"
+    onnx_file = tmp_path / "protodhoni.onnx"
+    save_checkpoint(model, ckpt)
+
+    profile = export_and_profile(ckpt, onnx_file, n_warmup=2, n_runs=5)
+    assert onnx_file.exists()
+    assert profile["max_abs_diff"] < 1e-4
+    assert profile["onnx_size_mb"] > 0.0
+    assert profile["cpu_latency_ms_per_clip"] > 0.0
+

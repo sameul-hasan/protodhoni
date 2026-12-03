@@ -1,0 +1,198 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[margin=0.72in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{cite}
+\usepackage{float}
+
+\title{\textbf{ProtoDhoni: A From-Scratch Parametric Phonetic Pattern Finder with Dual Hyperspherical Prototypes for Open-Set Bangla Offensive Speech Detection}}
+
+\author{
+  Sameul Hasan\\
+  Department of Computer Science and Engineering\\
+  \texttt{https://github.com/sameulhasan/protodhoni}
+}
+
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Automatic detection of spoken offensive language in low-resource, morphologically rich languages such as Bangla remains severely constrained by the absence of clean, speaker-disjoint benchmarks, high false-alarm rates on phonetically confusable benign words, and the inability of closed-set classifiers to flag unseen slang variants. While the Bangla Abusive Audio Dataset (BAAD) provides a valuable starting point, it lacks baseline models, canonical splits, and resolution of six structural data anomalies. In this work, we first introduce \textbf{BAAD-Clean}, a reproducible audit and stratified speaker-disjoint 5-fold benchmark resolving all six anomalies (yielding 5,277 abusive clips across 112 normalized slang classes and 60 speakers, plus 801 clean phonetically close clips across 40 classes and 23 speakers). Second, we propose \textbf{ProtoDhoni}, a compact (695,745 parameters, 2.69~MB ONNX), 100\% from-scratch acoustic pattern finder unifying: (i) a learnable parametric Gabor bandpass filterbank directly over 16~kHz waveforms, (ii) a multi-scale dilated pattern encoder with Local Multi-Instance (MIL) Top-$K$ sub-word scanning, (iii) decoupled dual hyperspherical prototypes combining ArcFace word clusters, 12 Bangla phonetic-root prototypes, and an explicit Close-Word Repulsion loss, and (iv) Weibull Extreme Value Theory (EVT) tri-state calibration outputting structured JSON decisions (\texttt{ABUSIVE}, \texttt{SUSPECTED\_UNSEEN}, or \texttt{NON\_ABUSIVE}). Across 5-fold speaker-disjoint cross-validation, \textbf{ProtoDhoni} achieves \textbf{93.61\% $\pm$ 1.63\%} 112-class accuracy (\textbf{0.9355 $\pm$ 0.0166} macro-F1, \textbf{0.9434 $\pm$ 0.0222} binary AUROC) on pure BAAD (Track~1), and under an open-set protocol holding out 20 unseen slang words (Track~2) achieves \textbf{94.02\% $\pm$ 1.81\%} seen-word accuracy (macro-F1 \textbf{0.9405 $\pm$ 0.0196}), \textbf{85.25\% $\pm$ 3.89\%} close-word rejection, and \textbf{44.40\% $\pm$ 10.69\%} flagged recall on unseen root-sharing slang (vs.\ 17.88\% on unrelated unseen words). On Fold~0, \textbf{ProtoDhoni} significantly outperforms 2D ResNet-18 (91.87\% vs.\ 87.86\%, exact McNemar $p=6.10\times 10^{-4}$; 40.94\% vs.\ 37.80\% unseen-related recall) with $4\times$ fewer parameters, and runs in \textbf{0.528~ms/clip} on CPU (RTF 0.00035). Finally, multi-SNR (3--30~dB) and open-speech negative hardening boosts 0~dB seen-word accuracy from 51.21\% to \textbf{69.66\%} and cuts streaming \texttt{SUSPECTED\_UNSEEN} false alarms on 50 held-out continuous Bangla FLEURS sentences by \textbf{89.0\%} (13.94 to \textbf{1.54~FAPM}) with zero \texttt{ABUSIVE} false alarms. All experiments execute reproducibly on a single Apple M4 (16~GB) machine.
+\end{abstract}
+
+\noindent\textbf{Keywords:} Bangla offensive speech detection, open-set keyword spotting, parametric Gabor filterbank, hyperspherical prototypes, extreme value theory, BAAD-Clean.
+
+% =====================================================================
+\section{Introduction}
+% =====================================================================
+Despite Bangla being the fifth most spoken native language worldwide with over 228 million native speakers~\cite{hossain2023baad}, automated moderation of \emph{spoken} Bangla offensive language remains substantially under-researched compared to English or text-based hate speech~\cite{ghosh2022detoxy,gupta2022adima}. Acoustic offensive speech spotting presents distinct challenges absent from text: regional dialectal variation, speaker pitch differences, background noise, and \emph{phonetic minimal pairs} in which benign words sound nearly identical to profanity (e.g., ``shukor'' vs.\ ``shuyor'').
+
+The Bangla Abusive Audio Dataset (BAAD)~\cite{hossain2023baad} introduced 114 slang folders alongside phonetically close non-abusive words across 20+ Bangladeshi districts. However, BAAD was published solely as a data descriptor without ML baselines, speaker-disjoint splits, or structural verification. Our independent audit uncovered six undocumented anomalies in BAAD~v3: 15 clips missing from the extracted directory relative to \texttt{BAAD.zip}, duplicate folders collapsing 114 folders to 112 unique classes, a full mirror subtree duplicating close-word folders, cross-set label overlap (\texttt{bolod} appearing in both abusive and close-word sets), numeric speaker ID collisions (\texttt{1..23}) across sets, and mixed sample rates (16--48~kHz).
+
+Beyond data hygiene, standard Keyword Spotting (KWS) architectures~\cite{zhang2018hello,choi2019tcresnet,majumdar2020matchboxnet,kim2021bcresnet,berg2021kwt} rely on fixed Mel spectrograms and closed-set Softmax heads. Closed-set Softmax forces out-of-vocabulary speech and close non-abusive words into confident known predictions~\cite{bendale2016openmax}, while binary open-set rejection discards critical forensic signals when an unseen compound word shares an unmistakable abusive phonetic root (e.g., \texttt{-chod-}, \texttt{-khor}, \texttt{haram-}). Meanwhile, large multilingual self-supervised models such as Whisper~\cite{radford2023whisper} and Meta MMS~\cite{pratap2024mms} deliver strong representations at the expense of 89M--317M parameters, high latency, and opaque black-box features.
+
+To bridge these gaps, we present \textbf{ProtoDhoni}, making four main contributions:
+\begin{enumerate}
+  \item \textbf{BAAD-Clean Audit \& Stratified 5-Fold Benchmark:} We resolve all six structural anomalies in BAAD~v3 and release deterministic, zero-leakage speaker-disjoint 5-fold splits stratified by gender and region, together with a 12-family Bangla abusive phonetic-root taxonomy and an open-set unseen-word evaluation split (Track~2).
+  \item \textbf{From-Scratch Parametric \& MIL Prototype Architecture:} We design a 695K-parameter model combining a learnable parametric Gabor filterbank~\cite{ravanelli2018sincnet,zeghidour2021leaf}, a multi-scale dilated pattern encoder, and decoupled dual hyperspherical prototypes ($\mathbb{S}_w^{d-1}$ for ArcFace words, $\mathbb{S}_r^{d-1}$ for Local MIL Top-$K$ sub-word roots) trained with explicit Close-Word Repulsion loss.
+  \item \textbf{Weibull EVT Tri-State Open-Set Output:} Rather than binary reject, \textbf{ProtoDhoni} calibrates Weibull tail boundaries~\cite{bendale2016openmax,rudd2018evm} to emit a unified structured JSON object classifying utterances into \texttt{ABUSIVE}, \texttt{SUSPECTED\_UNSEEN} (with attributed \texttt{matched\_root}), or \texttt{NON\_ABUSIVE}, plus attention-localized \texttt{span\_sec}.
+  \item \textbf{Comprehensive Q2 Evaluation on Single Consumer Hardware:} Executed end-to-end on one Apple M4 (16~GB) machine, we benchmark against five compact baselines, Whisper-small, Meta MMS-300M, five component ablations (including SSL distillation), 5-fold gender/district fairness, Clean--0~dB SNR degradation, \texttt{Raw Data/} streaming, open Bangla FLEURS~\cite{conneau2023fleurs} false-alarm rate, and ONNX CPU profiling.
+\end{enumerate}
+
+% =====================================================================
+\section{Related Work}
+% =====================================================================
+\subsection{Spoken Offensive Language \& Bangla Speech Corpora}
+Spoken toxicity detection has grown through English multimodal benchmarks such as DeToxy~\cite{ghosh2022detoxy} and Indic chatroom corpora such as ADIMA~\cite{gupta2022adima} and MADA~\cite{sharon2022multilingual}, which cover Bangla within 10-language utterance-level binary classification. For Bangla specifically, BAND~\cite{rashid2021band} and SUBESCO~\cite{sultana2021subesco} benchmarked news classification and emotional prosody, respectively, while BAAD~\cite{hossain2023baad} provided the first dedicated Bangla abusive word corpus with phonetically close non-abusive distractors. Public corpora such as FLEURS~\cite{conneau2023fleurs} and MUSAN~\cite{snyder2015musan} supply out-of-domain speech and noise for open-world robustness evaluation.
+
+\subsection{Learnable Parametric Frontends \& Compact KWS}
+Raw-waveform filterbanks~\cite{zeghidour2018learning}, SincNet~\cite{ravanelli2018sincnet}, and LEAF~\cite{zeghidour2021leaf} replace fixed Mel filterbanks with learnable bandpass parameters $(f_c, \sigma)$ offering physical interpretability. Schlüter and Gutenbrunner (EfficientLEAF)~\cite{schluter2022efficientleaf} highlighted that learnable frontends must justify compute overhead against well-tuned Log-Mel spectrograms with SpecAugment~\cite{park2019specaugment} via controlled ablation---a check we perform directly. In compact KWS evaluated on Speech Commands~\cite{warden2018speechcommands}, DS-CNN~\cite{zhang2018hello}, TC-ResNet~\cite{choi2019tcresnet}, MatchboxNet~\cite{majumdar2020matchboxnet}, BC-ResNet~\cite{kim2021bcresnet}, and Keyword Transformer (KWT)~\cite{berg2021kwt} achieve strong closed-set trade-offs but lack close-word repulsion or open-set root transfer.
+
+\subsection{Hyperspherical Metric Learning, OSR \& Foundation Encoders}
+Angular margin objectives including CosFace~\cite{wang2018cosface}, ArcFace~\cite{deng2019arcface}, Sub-center ArcFace~\cite{deng2020subcenter}, Hyperspherical Prototype Networks~\cite{mettes2019hyperspherical}, and Supervised Contrastive Learning~\cite{khosla2020supcon} shape compact class clusters on $\mathbb{S}^{d-1}$. Open-Set Recognition (OSR) formalisms~\cite{scheirer2013openset}, OpenMax~\cite{bendale2016openmax}, Extreme Value Machine (EVM)~\cite{rudd2018evm}, Mahalanobis~\cite{lee2018mahalanobis}, and Energy-based OOD~\cite{liu2020energy} bound unknown regions via tail statistics or energy scores, but yield binary accept/reject outputs rather than tri-state root attribution. High-capacity SSL encoders---wav2vec~2.0~\cite{baevski2020wav2vec2}, XLS-R~\cite{babu2022xlsr}, Whisper~\cite{radford2023whisper}, and Meta MMS~\cite{pratap2024mms} (adapted efficiently via adapters or LoRA~\cite{hu2022lora})---serve as upper-bound baselines alongside demographic fairness audits motivated by~\cite{koenecke2020racial}.
+
+% =====================================================================
+\section{BAAD-Clean Dataset Audit \& Protocol}
+% =====================================================================
+We ingest BAAD~v3 deterministically via \texttt{data\_audit/prepare\_baad\_clean.py} and resolve six structural anomalies summarized in Table~\ref{tab:baad_audit}. All 5,277 abusive WAVs are read directly from \texttt{BAAD.zip} (recovering 15 clips absent from the extracted directory). Two duplicate abusive word pairs are merged into 112 unique Unicode-NFC normalized slang classes. In the close-word set, excluding the redundant \texttt{Abusive Close Word/} mirror subtree and dropping the overlapping class \texttt{bolod} leaves 40 clean phonetically close non-abusive classes (801 clips). Speaker identifiers are prefixed (\texttt{a1..a60}, \texttt{c1..c23}) and all recordings (originally 16, 22.05, 44.1, and 48~kHz) are resampled to 16~kHz mono.
+
+\input{../work/paper_assets/tables/table1_baad_audit.tex}
+
+We define two evaluation tracks on strictly speaker-disjoint 5-fold CV stratified by speaker gender and region (\texttt{Dhaka} vs.\ \texttt{Non-Dhaka}):
+\begin{itemize}
+  \item \textbf{Track 1 (Pure BAAD Closed-Vocabulary Benchmark):} Trains and validates on all 112 slang classes + 40 close words across 4 folds (\texttt{3 train + 1 val}) and evaluates on the held-out speaker fold.
+  \item \textbf{Track 2 (Open-Set Unseen-Word Protocol):} Holds out 20 slang classes completely from training and validation---15 \emph{unseen-related} words sharing one of 12 Bangla phonetic roots (\texttt{-chod-}, \texttt{-khor}, \texttt{haram-}, \texttt{magi-}, \texttt{bal-}, \texttt{mara-}, \texttt{shala}, \texttt{kutt-}, \texttt{put}, \texttt{mal}, \texttt{putki}, \texttt{heda}) and 5 \emph{unseen-unrelated} words---leaving 92 seen abusive classes + 40 close words for training, while testing on all 112 abusive + 40 close classes on held-out speakers.
+\end{itemize}
+
+% =====================================================================
+\section{Methodology: ProtoDhoni}
+% =====================================================================
+\subsection{Parametric Gabor Bandpass Filterbank}
+Given a 16~kHz mono waveform $x(t) \in \mathbb{R}^{T}$ ($T=24{,}000$, 1.5~s), $K=64$ learnable Gabor bandpass filters (kernel size 401, stride 160) are parameterized strictly in \texttt{float32} by physical center frequency $f_c^{(k)} \in [50, 7600]$~Hz (Mel-initialized) and Gaussian envelope width $\sigma^{(k)} \in [1.5, 12.0]$~ms:
+\begin{equation}
+\psi_k(t) = w_{\text{Hann}}(t)\cos(2\pi f_c^{(k)} t)\exp\!\left(-\frac{t^2}{2(\sigma^{(k)})^2}\right),
+\end{equation}
+L2-normalized per filter and followed by log-power compression $\log((x * \psi_k)^2 + 10^{-6})$ and per-utterance normalization, yielding a 150-frame representation.
+
+\subsection{Multi-Scale Encoder \& Local MIL Sub-Word Scanning}
+A stem convolution feeds one sub-word \texttt{MultiScalePatternBlock} (parallel dilated depthwise convolutions $d \in \{1,2,4\}$, Squeeze-and-Excitation, residual skip) downsampled $2\times$ to $T_{\text{sub}}=75$ local frames ($\approx$20~ms/frame). Rather than forcing word identity and sub-word roots onto a single conflicting embedding vector, \textbf{ProtoDhoni} branches into \emph{decoupled dual hyperspheres}:
+\begin{itemize}
+  \item \textbf{Local MIL Sub-Word Branch ($\mathbb{S}_r^{d-1}$):} A $1\times 1$ projection maps every local frame $t \in \{1,\dots,T_{\text{sub}}\}$ onto $z_{r,t} \in \mathbb{S}_r^{191}$. Given 12 unit root prototypes $R \in \mathbb{R}^{12\times 192}$, local cosine scores $s_{r,t,j} = z_{r,t}^\top R_j$ are aggregated via Multi-Instance Learning (MIL) Top-$K$ temporal pooling ($K=8$):
+  \begin{equation}
+  c_r^{(j)} = \frac{1}{K}\sum_{t \in \text{TopK}_K(s_{r,:,j})} s_{r,t,j},
+  \end{equation}
+  generating temporal localization weights $\alpha_r = \text{softmax}(10\, s_{r,:,j^*})$.
+  \item \textbf{Full-Word Branch ($\mathbb{S}_w^{d-1}$):} Three deeper multi-scale blocks followed by attentive mean+std pooling project the utterance onto $z_w \in \mathbb{S}_w^{191}$, scored against unit word prototypes $W \in \mathbb{R}^{C_{\text{seen}}\times 192}$ via $c_w^{(y)} = z_w^\top W_y$.
+\end{itemize}
+
+\subsection{Joint Angular Margin, Root \& Close-Word Repulsion Loss}
+Training minimizes:
+\begin{equation}
+\mathcal{L} = \mathcal{L}_{\text{ArcFace}}(z_w) + 0.6\,\mathcal{L}_{\text{Root}}(c_r) + 1.5\,\mathcal{L}_{\text{Repel}}(z_w, z_{r,1:T_{\text{sub}}}),
+\end{equation}
+where $\mathcal{L}_{\text{ArcFace}}$ applies additive angular margin $m=0.25$ and scale $s=24.0$ on abusive samples; $\mathcal{L}_{\text{Root}}$ applies multi-label BCE with positive class weight $12.0$ across all samples (zeros on negatives); and $\mathcal{L}_{\text{Repel}}$ explicitly pushes non-abusive hard negatives and synthetic silence below safety thresholds:
+\begin{align}
+\mathcal{L}_{\text{Repel}} &= [\max_y c_w^{(y)} - 0.20]_+^2 + 0.75\Big([\max_j c_r^{(j)} - 0.18]_+^2 \nonumber\\
+&\quad + 0.5[\max_{t,j} s_{r,t,j} - 0.28]_+^2\Big).
+\end{align}
+
+\subsection{Weibull EVT Tri-State Decision Rule \& Structured Output}
+On validation abusive clips, we fit Weibull tail distributions (\texttt{scipy.stats.weibull\_min}) over angular distances $d_y = 1 - c_w^{(y)}$ to estimate in-distribution inclusion probability $p_{\text{EVT}}(y)$, and calibrate $\tau_w$ and $\tau_r$ at a 6\% validation close-word false-alarm quantile. At inference, each clip outputs a single structured JSON record:
+\begin{equation*}
+\texttt{\{decision, word, matched\_root, confidence, margin\_score, span\_sec\}}
+\end{equation*}
+with $\texttt{decision} \in \{\texttt{ABUSIVE}, \texttt{SUSPECTED\_UNSEEN}, \texttt{NON\_ABUSIVE}\}$, where \texttt{ABUSIVE} requires both $c_w^{(y^*)} \ge \tau_w$ and $p_{\text{EVT}}(y^*) \ge 0.05$, and \texttt{SUSPECTED\_UNSEEN} triggers when $c_r^{(j^*)} \ge \tau_r$ (or within the open-set cone with active root support).
+
+% =====================================================================
+\section{Experimental Setup}
+% =====================================================================
+All experiments were executed locally on a single \textbf{Apple Mac mini M4 (16~GB unified memory)} using PyTorch~2.15.0 (\texttt{mps} GPU / \texttt{cpu}) in \texttt{float32} precision. Models are trained for 40 epochs with AdamW ($\text{lr}=2\times 10^{-3}$, cosine schedule, batch size 64) and waveform augmentations (speed perturbation $0.93\text{--}1.07\times$, random window placement, gain jitter, SNR $12\text{--}32$~dB noise, and waveform time masking). We compare against five compact baselines trained identically on 64-band Log-Mel features (\texttt{MFCC+XGBoost}, \texttt{DS-CNN}, \texttt{MatchboxNet}, \texttt{BC-ResNet-4}, \texttt{ResNet-18}) plus two high-capacity pretrained speech adapters (\texttt{Whisper-small}~\cite{radford2023whisper} using active $[0, 1.6\text{s}]$ encoder frames and \texttt{Meta MMS-300M}~\cite{pratap2024mms} averaging phonetic layers 12--18) topped with a 2-layer Transformer adapter head.
+
+% =====================================================================
+\section{Results \& Discussion}
+% =====================================================================
+\subsection{Comparison Against Compact \& SSL Baselines (Track 2, Fold 0)}
+Table~\ref{tab:baselines_f0} summarizes Track~2 Fold~0 performance. Tabular \texttt{MFCC+XGBoost} fails on 92-class speaker-disjoint slang (4.73\% seen accuracy), underscoring the necessity of temporal phonetic modeling. Among compact architectures, \textbf{ProtoDhoni} achieves \textbf{91.87\%} seen-word accuracy and \textbf{40.94\%} unseen-related recall---outperforming \texttt{DS-CNN} (76.82\%, exact two-sided McNemar $p=5.35\times 10^{-23}$), \texttt{BC-ResNet-4} (74.15\%, $p=4.23\times 10^{-33}$), \texttt{MatchboxNet} (85.07\%, $p=2.28\times 10^{-8}$), and 2D \texttt{ResNet-18} (87.86\%, $\chi^2=11.51$, $p=6.10\times 10^{-4}$; 37.80\% unseen-related) while using \textbf{4$\times$ fewer parameters} (695K vs.\ 2.82M) and training \textbf{5.5$\times$ faster} (138.6~s vs.\ 764.4~s). While pretrained \texttt{Whisper-small} (89.5M params) and \texttt{MMS-300M} (316.8M params) establish high upper bounds (99.39\% and 98.54\% seen accuracy), they require $128\times$--$455\times$ more parameters than our from-scratch model.
+
+\input{../work/paper_assets/tables/table2_baselines_fold0.tex}
+
+\subsection{Component Ablation Study (Fold 0)}
+Table~\ref{tab:ablations_f0} isolates each architectural component:
+\begin{itemize}
+  \item \textbf{Close-Word Repulsion:} Removing repulsion (\texttt{w/o Repulsion}) causes catastrophic collapse in close-word rejection (\textbf{88.27\% $\rightarrow$ 32.72\%}, exact McNemar $p=2.38\times 10^{-23}$, $n=162$), AUROC (0.8679 $\rightarrow$ 0.6565), and seen-word accuracy (91.87\% $\rightarrow$ 82.04\%, $p=5.06\times 10^{-15}$, $n=824$).
+  \item \textbf{MIL Sub-Word Root Prototypes:} Removing root prototypes (\texttt{w/o Roots}) drops \texttt{unseen\_related} detection from \textbf{40.94\% $\rightarrow$ 7.87\%} (0.00\% \texttt{SUSPECTED\_UNSEEN}) and reduces tri-state seen abusive recall from 83.74\% $\rightarrow$ 70.27\%.
+  \item \textbf{Parametric Gabor vs.\ Log-Mel:} Fixed Log-Mel slightly favors closed-set memorization (93.81\% vs.\ 91.87\% seen accuracy, $p=0.0195$), but loses nearly half its unseen root transfer (\textbf{40.94\% $\rightarrow$ 23.62\%} unseen-related recall), validating that learnable Gabor $(f_c, \sigma)$ filters preserve finer sub-word phonetic cues.
+  \item \textbf{Weibull EVT \& SSL Distillation:} EVT reduces spurious \texttt{unseen\_unrelated} flags (10.64\% $\rightarrow$ 8.51\%) without hurting \texttt{unseen\_related} recall. Adding KL distillation from cached \texttt{Whisper-small} teacher logits lifts close-word rejection from \textbf{88.27\% $\rightarrow$ 91.36\%} and AUROC to 0.8737.
+\end{itemize}
+
+\input{../work/paper_assets/tables/table3_ablations_fold0.tex}
+
+\subsection{Stratified 5-Fold Cross-Validation (Track 2 \& Track 1)}
+Across all five speaker-disjoint folds on open-set Track~2 (Table~\ref{tab:cv5_track2}), \textbf{ProtoDhoni} achieves \textbf{94.02\% $\pm$ 1.81\%} seen-word accuracy, \textbf{0.9405 $\pm$ 0.0196} macro-F1, \textbf{87.35\% $\pm$ 2.02\%} tri-state seen recall, \textbf{85.25\% $\pm$ 3.89\%} close-word rejection, \textbf{0.8940 $\pm$ 0.0188} AUROC, and \textbf{44.40\% $\pm$ 10.69\%} unseen-related recall (vs.\ \textbf{17.88\% $\pm$ 7.78\%} on unrelated unseen words). On pure BAAD Track~1 (Table~\ref{tab:cv5_track1}, all 112 normalized slang classes + 40 close words trained per fold), 5-fold speaker-disjoint CV reaches \textbf{93.61\% $\pm$ 1.63\%} 112-class word accuracy, \textbf{0.9355 $\pm$ 0.0166} macro-F1, \textbf{85.25\% $\pm$ 4.89\%} tri-state abusive recall, \textbf{86.33\% $\pm$ 4.01\%} close-word rejection, and \textbf{0.9434 $\pm$ 0.0222} binary AUROC.
+
+\input{../work/paper_assets/tables/table4_5fold_cv_track2.tex}
+
+\input{../work/paper_assets/tables/table5_5fold_cv_track1.tex}
+
+\subsection{Dialect/Gender Fairness, SNR Stress, Streaming \& Interpretability}
+\begin{itemize}
+  \item \textbf{Fairness (6,078 Out-of-Fold Clips, Fig.~\ref{fig:fairness}):} Across all 5 folds, male vs.\ female seen accuracy differs by only 1.44\% (94.50\% vs.\ 93.06\%), close-word rejection is virtually identical (85.40\% vs.\ 85.77\%), and female unseen-related recall reaches 49.54\% (vs.\ 41.58\% male). Regionally, Dhaka speakers achieve 96.00\% vs.\ 92.45\% for Non-Dhaka districts, with lower scores on underrepresented accents such as Tangail (82.19\%) and Rajshahi (86.54\%).
+  \item \textbf{Noise / SNR Stress Test (Fig.~\ref{fig:snr}):} Under Clean and 20~dB conditions, Gabor outperforms Log-Mel on unseen-related recall (40.94\%/41.73\% vs.\ 23.62\%/32.28%); under severe 5~dB and 0~dB noise, fixed Log-Mel degrades more slowly on seen-word accuracy (87.14\%/73.06\% vs.\ 77.79\%/51.21%), motivating multi-SNR hardening in Section~\ref{sec:mitigation}.
+  \item \textbf{Streaming \& Open-Bangla FLEURS FAPH:} Across 16.61~min of unsplit held-out \texttt{Raw Data/} recordings (5 speakers), sliding-window inference flags 356 \texttt{ABUSIVE} and 162 \texttt{SUSPECTED\_UNSEEN} events, while incurring 5.46 false alarms/min on concatenated close-word hard negatives. Across 33.33~min (150 clips) of natural continuous Bengali speech from \texttt{google/fleurs} (\texttt{bn\_in}), baseline \textbf{ProtoDhoni} produces only \textbf{3 false-alarm \texttt{ABUSIVE} events (0.09~FAPM / 5.4~FAPH)}, while generating 468 \texttt{SUSPECTED\_UNSEEN} alerts (14.04~FAPM) because Track~2 training contains zero continuous benign sentences.
+  \item \textbf{Interpretability \& Edge ONNX Profile (Figs.~\ref{fig:gabor}--\ref{fig:tsne}):} Exported to ONNX (opset 17), \textbf{ProtoDhoni} occupies \textbf{2.692~MB}, matches PyTorch within $1.36\times 10^{-5}$ max absolute error, and executes in \textbf{0.528~ms per 1.5~s clip} on Apple M4 CPU (RTF = 0.00035).
+\end{itemize}
+
+\subsection{Open-Speech Negative Regularization \& Multi-SNR Hardening}
+\label{sec:mitigation}
+To address both severe-noise fragility and continuous-speech \texttt{SUSPECTED\_UNSEEN} triggers without extra labeled profanity, we train a hardened Fold~0 model expanding raw-waveform noise augmentation to 3--30~dB SNR and partitioning the 150 FLEURS-\texttt{bn} files strictly into 80 train negatives (random 1.5~s crops per epoch), 20 EVT validation clips, and 50 held-out test sentences (\texttt{fleurs\_0100..0149}, 11.04~min). As shown in Table~\ref{tab:mitigation} and Fig.~\ref{fig:snr}, hardening \emph{improves} clean BAAD seen-word accuracy from 91.87\% to \textbf{93.57\%} (and unseen root-sharing recall from 40.94\% to \textbf{43.31\%}, with \texttt{SUSPECTED\_UNSEEN} rising from 31.50\% to 37.01\%), lifts severe-noise accuracy by \textbf{+6.55~pp} at 5~dB (77.79\% $\rightarrow$ \textbf{84.34\%}) and \textbf{+18.45~pp} at 0~dB (51.21\% $\rightarrow$ \textbf{69.66\%})---while retaining higher 5~dB unseen-related recall than Log-Mel (17.32\% vs.\ 11.02\%)---and slashes streaming \texttt{SUSPECTED\_UNSEEN} false alarms on the 50 held-out FLEURS sentences by \textbf{89.0\%} (154 events / 13.94~FAPM $\rightarrow$ \textbf{17 events / 1.54~FAPM}) with \textbf{0 \texttt{ABUSIVE} false alarms} (96.00\% clip rejection). We observe an honest calibration trade-off on BAAD clean close-word rejection (88.27\% $\rightarrow$ 82.10\%, non-significant under exact McNemar $p=0.0639$, $n=162$) because the 6\% validation quantile spans both isolated close words and continuous FLEURS segments.
+
+\input{../work/paper_assets/tables/table6_mitigation.tex}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{../work/paper_assets/figures/fig1_gabor_filters.png}
+  \caption{Initial Mel-scale vs.\ learned parametric Gabor center frequencies $f_c$ and temporal widths $\sigma$ (Fold~0).}
+  \label{fig:gabor}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{../work/paper_assets/figures/fig2_snr_robustness.png}
+  \caption{Clean to 0~dB SNR degradation comparing Baseline Parametric Gabor, fixed Log-Mel, and Multi-SNR + FLEURS Hardened Gabor on seen accuracy and unseen root-sharing recall.}
+  \label{fig:snr}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{../work/paper_assets/figures/fig3_fairness_dialect_gender.png}
+  \caption{Five-fold out-of-fold gender and Bangladeshi district fairness breakdown across 6,078 held-out clips.}
+  \label{fig:fairness}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{../work/paper_assets/figures/fig4_hypersphere_geometry.png}
+  \caption{t-SNE projection of Fold~0 word hypersphere embeddings $z_w$ illustrating separation between seen slang and close non-abusive words.}
+  \label{fig:tsne}
+\end{figure}
+
+% =====================================================================
+\section{Ethics, Responsible Use \& Limitations}
+% =====================================================================
+All taxonomy lists and audio evaluations serve academic content moderation and minor-protection bleeping; raw BAAD audio is not redistributed, and users must adhere to BAAD's CC~BY~4.0 terms~\cite{hossain2023baad}. While Section~\ref{sec:mitigation} largely mitigates isolated-utterance domain shift and low-SNR degradation, two limitations remain: (1) BAAD lacks spontaneous multi-speaker conversational profanity and code-switched English/Bangla dialogue, so in-the-wild conversational streams require domain-matched evaluation; and (2) severe real-world reverberation and non-stationary street/cafeteria noise corpora (beyond synthetic multi-band babble) remain untested alongside the regional recall gap on underrepresented districts such as Tangail.
+
+% =====================================================================
+\section{Conclusion}
+% =====================================================================
+We introduced \textbf{BAAD-Clean} and \textbf{ProtoDhoni}, a 695K-parameter from-scratch acoustic model combining parametric Gabor filtering, Local MIL sub-word root scanning, decoupled dual hyperspherical prototypes with close-word repulsion, and Weibull EVT tri-state calibration. Achieving \textbf{93.61\%} 5-fold accuracy across all 112 classes on Track~1, \textbf{94.02\%} 5-fold seen accuracy and \textbf{44.40\%} unseen root-sharing recall on Track~2, 0.528~ms CPU latency, and---after multi-SNR and open-speech hardening---zero \texttt{ABUSIVE} and 1.54~FAPM \texttt{SUSPECTED\_UNSEEN} triggers on held-out FLEURS Bangla speech, \textbf{ProtoDhoni} establishes a transparent, statistically validated, edge-ready benchmark for low-resource offensive speech detection.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

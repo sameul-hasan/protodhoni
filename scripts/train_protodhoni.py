@@ -17,6 +17,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from sklearn.metrics import f1_score, roc_auc_score
 from torch.utils.data import DataLoader, Dataset
 
@@ -25,7 +26,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from data_audit.root_taxonomy import ROOT_NAMES  # noqa: E402
-from protodhoni.audio import WIN, augment_waveform, fit_window, pick_device  # noqa: E402
+from protodhoni.audio import SR, WIN, augment_waveform, fit_window, load_wav, pick_device  # noqa: E402
 from protodhoni.model import ProtoDhoni, save_checkpoint  # noqa: E402
 
 
@@ -48,10 +49,15 @@ class BAADDataset(Dataset):
         train: bool,
         n_silence: int = 0,
         seed: int = 0,
+        min_snr_db: float = 12.0,
+        max_snr_db: float = 32.0,
+        extra_neg_clips: list[np.ndarray] | None = None,
     ) -> None:
         self.train = train
         self.rng = np.random.default_rng(seed)
-        self.items: list[tuple[np.ndarray | None, int, np.ndarray, int]] = []
+        self.min_snr_db = min_snr_db
+        self.max_snr_db = max_snr_db
+        self.items: list[tuple[np.ndarray | None, int, np.ndarray, int, int]] = []
         n_roots = len(root2idx)
 
         for r in rows:
@@ -63,25 +69,30 @@ class BAADDataset(Dataset):
                 for rt in r["roots"].split("|"):
                     if rt in root2idx:
                         r_vec[root2idx[rt]] = 1.0
-            self.items.append((clips[idx], w_idx, r_vec, is_ab))
+            self.items.append((clips[idx], w_idx, r_vec, is_ab, idx))
 
         for _ in range(n_silence):
-            self.items.append((None, -1, np.zeros(n_roots, dtype=np.float32), 0))
+            self.items.append((None, -1, np.zeros(n_roots, dtype=np.float32), 0, -1))
+
+        if extra_neg_clips:
+            zero_roots = np.zeros(n_roots, dtype=np.float32)
+            for clip in extra_neg_clips:
+                self.items.append((clip, -1, zero_roots, 0, -1))
 
     def __len__(self) -> int:
         return len(self.items)
 
-    def __getitem__(self, i: int) -> tuple[torch.Tensor, int, torch.Tensor, int]:
-        wav, w_idx, r_vec, is_ab = self.items[i]
+    def __getitem__(self, i: int) -> tuple[torch.Tensor, int, torch.Tensor, int, int]:
+        wav, w_idx, r_vec, is_ab, raw_idx = self.items[i]
         if wav is None:
             noise_std = float(self.rng.uniform(1e-4, 1e-2))
             x = self.rng.normal(0.0, noise_std, size=WIN).astype(np.float32)
             x = np.clip(x, -1.0, 1.0)
         elif self.train:
-            x = augment_waveform(wav, self.rng)
+            x = augment_waveform(wav, self.rng, min_snr_db=self.min_snr_db, max_snr_db=self.max_snr_db)
         else:
             x = fit_window(wav, WIN, rng=None)
-        return torch.from_numpy(x), w_idx, torch.from_numpy(r_vec), is_ab
+        return torch.from_numpy(x), w_idx, torch.from_numpy(r_vec), is_ab, raw_idx
 
 
 @torch.no_grad()
@@ -92,7 +103,7 @@ def extract_embeddings(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     model.eval()
     all_w_cos, all_r_cos, all_w_tgt, all_is_ab, all_has_root = [], [], [], [], []
-    for x, w_tgt, r_tgt, is_ab in loader:
+    for x, w_tgt, r_tgt, is_ab, _ in loader:
         out = model(x.to(device))
         all_w_cos.append(out["word_cos"].detach().cpu().numpy())
         all_r_cos.append(out["root_cos"].detach().cpu().numpy())
@@ -117,6 +128,10 @@ def evaluate_tristate(
     seen_true, seen_pred_word = [], []
     seen_tristate = {"ABUSIVE": 0, "SUSPECTED_UNSEEN": 0, "NON_ABUSIVE": 0}
     seen_exact_tristate = 0
+    word_name_set = set(model.word_names)
+    all_ab_true, all_ab_pred = [], []
+    all_ab_exact_tristate = 0
+    all_ab_flagged = 0
     unseen_rel_states = {"ABUSIVE": 0, "SUSPECTED_UNSEEN": 0, "NON_ABUSIVE": 0}
     unseen_unrel_states = {"ABUSIVE": 0, "SUSPECTED_UNSEEN": 0, "NON_ABUSIVE": 0}
     close_states = {"ABUSIVE": 0, "SUSPECTED_UNSEEN": 0, "NON_ABUSIVE": 0}
@@ -139,10 +154,19 @@ def evaluate_tristate(
         ab_scores_comb.append(max(w_max, r_max))
         ab_binary_labels.append(int(r["is_abusive"]))
 
+        pred_word = model.word_names[int(np.argmax(w_cos[i]))]
+        if int(r["is_abusive"]) == 1 and r["label"] in word_name_set:
+            all_ab_true.append(r["label"])
+            all_ab_pred.append(pred_word)
+            if state == "ABUSIVE" and dec["word"] == r["label"]:
+                all_ab_exact_tristate += 1
+            if state in ("ABUSIVE", "SUSPECTED_UNSEEN"):
+                all_ab_flagged += 1
+
         grp = r["unseen_group"]
         if grp == "seen":
             seen_true.append(r["label"])
-            seen_pred_word.append(model.word_names[int(np.argmax(w_cos[i]))])
+            seen_pred_word.append(pred_word)
             seen_tristate[state] += 1
             if state == "ABUSIVE" and dec["word"] == r["label"]:
                 seen_exact_tristate += 1
@@ -154,21 +178,29 @@ def evaluate_tristate(
             close_states[state] += 1
 
     n_seen = max(1, len(seen_true))
+    n_all_ab = max(1, len(all_ab_true))
     n_close = max(1, sum(close_states.values()))
     n_rel = sum(unseen_rel_states.values())
     n_unrel = sum(unseen_unrel_states.values())
 
     seen_acc = float(np.mean([t == p for t, p in zip(seen_true, seen_pred_word)])) if seen_true else 0.0
     seen_f1 = float(f1_score(seen_true, seen_pred_word, average="macro", zero_division=0)) if seen_true else 0.0
+    all_ab_acc = float(np.mean([t == p for t, p in zip(all_ab_true, all_ab_pred)])) if all_ab_true else 0.0
+    all_ab_f1 = float(f1_score(all_ab_true, all_ab_pred, average="macro", zero_division=0)) if all_ab_true else 0.0
     auroc_w = float(roc_auc_score(ab_binary_labels, ab_scores_word)) if len(set(ab_binary_labels)) > 1 else 0.0
     auroc_c = float(roc_auc_score(ab_binary_labels, ab_scores_comb)) if len(set(ab_binary_labels)) > 1 else 0.0
 
     metrics = {
         "n_test_clips": len(rows),
         "n_seen_abusive": len(seen_true),
+        "n_all_trained_abusive": len(all_ab_true),
         "n_close_words": sum(close_states.values()),
         "closed_seen_word_accuracy": round(seen_acc, 4),
         "closed_seen_macro_f1": round(seen_f1, 4),
+        "all_trained_word_accuracy": round(all_ab_acc, 4),
+        "all_trained_macro_f1": round(all_ab_f1, 4),
+        "all_trained_tristate_exact_acc": round(all_ab_exact_tristate / n_all_ab, 4),
+        "all_trained_tristate_abusive_recall": round(all_ab_flagged / n_all_ab, 4),
         "tristate_seen_exact_word_acc": round(seen_exact_tristate / n_seen, 4),
         "tristate_seen_abusive_recall": round((seen_tristate["ABUSIVE"] + seen_tristate["SUSPECTED_UNSEEN"]) / n_seen, 4),
         "seen_state_counts": seen_tristate,
@@ -206,6 +238,15 @@ def main() -> None:
     parser.add_argument("--no-repulsion", action="store_true")
     parser.add_argument("--no-roots", action="store_true")
     parser.add_argument("--no-evt", action="store_true")
+    parser.add_argument("--distill-logits", type=Path, default=None, help="Optional teacher_logits.npz for SSL distillation ablation")
+    parser.add_argument("--distill-alpha", type=float, default=0.3)
+    parser.add_argument("--distill-temp", type=float, default=2.0)
+    parser.add_argument("--min-snr-db", type=float, default=12.0)
+    parser.add_argument("--max-snr-db", type=float, default=32.0)
+    parser.add_argument("--extra-negatives-dir", type=Path, default=None, help="Directory of benign WAVs for open-speech regularization")
+    parser.add_argument("--extra-neg-train-count", type=int, default=80)
+    parser.add_argument("--extra-neg-val-count", type=int, default=20)
+    parser.add_argument("--extra-neg-crops-per-file", type=int, default=6)
     parser.add_argument("--work-dir", type=Path, default=ROOT / "work")
     parser.add_argument("--out-dir", type=Path, default=None)
     args = parser.parse_args()
@@ -241,9 +282,52 @@ def main() -> None:
         if r["is_abusive"] == "1" and r["roots"]:
             word_to_roots[r["label"]] = r["roots"].split("|")
 
+    extra_train_clips: list[np.ndarray] = []
+    extra_val_clips: list[np.ndarray] = []
+    n_extra_train_files = 0
+    if args.extra_negatives_dir is not None and args.extra_negatives_dir.exists():
+        ext_wavs = sorted(args.extra_negatives_dir.glob("*.wav"))
+        train_files = ext_wavs[: args.extra_neg_train_count]
+        val_files = ext_wavs[args.extra_neg_train_count : args.extra_neg_train_count + args.extra_neg_val_count]
+        n_extra_train_files = len(train_files)
+        for p in train_files:
+            wav = load_wav(p, target_sr=SR)
+            if len(wav) > 0:
+                for _ in range(args.extra_neg_crops_per_file):
+                    extra_train_clips.append(wav)
+        for p in val_files:
+            wav = load_wav(p, target_sr=SR)
+            if len(wav) == 0:
+                continue
+            if len(wav) <= WIN:
+                extra_val_clips.append(fit_window(wav, WIN, rng=None))
+            else:
+                usable = len(wav) - WIN
+                for frac in (0.0, 0.35, 0.70):
+                    s = int(round(usable * frac))
+                    extra_val_clips.append(wav[s : s + WIN].astype(np.float32, copy=False))
+
     n_silence = max(64, int(0.15 * sum(1 for r in train_rows if r["is_abusive"] == "0")))
-    train_ds = BAADDataset(train_rows, clips, word2idx, root2idx, train=True, n_silence=n_silence, seed=args.seed)
-    val_ds = BAADDataset(val_rows, clips, word2idx, root2idx, train=False)
+    train_ds = BAADDataset(
+        train_rows,
+        clips,
+        word2idx,
+        root2idx,
+        train=True,
+        n_silence=n_silence,
+        seed=args.seed,
+        min_snr_db=args.min_snr_db,
+        max_snr_db=args.max_snr_db,
+        extra_neg_clips=extra_train_clips,
+    )
+    val_ds = BAADDataset(
+        val_rows,
+        clips,
+        word2idx,
+        root2idx,
+        train=False,
+        extra_neg_clips=extra_val_clips,
+    )
     test_ds = BAADDataset(test_rows, clips, word2idx, root2idx, train=False)
 
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, drop_last=False)
@@ -260,14 +344,30 @@ def main() -> None:
     ).to(device)
 
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    print(
+    log_path = out_dir / "train.log"
+    log_file = open(log_path, "w", encoding="utf-8")
+
+    def log_msg(msg: str) -> None:
+        print(msg, flush=True)
+        log_file.write(msg + "\n")
+        log_file.flush()
+
+    log_msg(
         f"ProtoDhoni | device={device} track={args.track} fold={args.fold} "
         f"frontend={args.frontend} params={n_params:,} seen_words={len(word_names)} "
-        f"train={len(train_rows)}+{n_silence}sil val={len(val_rows)} test={len(test_rows)}"
+        f"train={len(train_rows)}+{n_silence}sil+{len(extra_train_clips)}ext "
+        f"val={len(val_rows)}+{len(extra_val_clips)}ext test={len(test_rows)} "
+        f"snr=[{args.min_snr_db:.1f},{args.max_snr_db:.1f}]dB"
     )
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, args.epochs))
+
+    teacher_map: dict[int, np.ndarray] | None = None
+    if args.distill_logits is not None and args.distill_logits.exists():
+        dz = np.load(args.distill_logits)
+        teacher_map = {int(idx): dz["word_logits"][j] for j, idx in enumerate(dz["idx"]) if int(idx) >= 0}
+        log_msg(f"Loaded {len(teacher_map)} cached teacher logits from {args.distill_logits}")
 
     best_score = -1.0
     best_epoch = 0
@@ -278,18 +378,32 @@ def main() -> None:
         model.train()
         ep_loss = 0.0
         n_batches = 0
-        for x, w_tgt, r_tgt, is_ab in train_loader:
+        for x, w_tgt, r_tgt, is_ab, raw_idx in train_loader:
             optimizer.zero_grad(set_to_none=True)
             out = model(x.to(device))
             loss, _ = model.head.compute_losses(
                 z_word=out["z_word"],
-                z_root=out["z_root"],
+                z_root_seq=out["z_root_seq"],
                 word_targets=w_tgt.to(device),
                 root_targets=r_tgt.to(device),
                 is_abusive=is_ab.to(device),
                 use_repulsion=not args.no_repulsion,
                 use_roots=not args.no_roots,
             )
+            if teacher_map is not None:
+                raw_np = raw_idx.numpy()
+                ab_np = is_ab.numpy()
+                sel = [bi for bi in range(len(raw_np)) if ab_np[bi] == 1 and int(raw_np[bi]) in teacher_map]
+                if sel:
+                    t_mat = torch.from_numpy(np.stack([teacher_map[int(raw_np[bi])] for bi in sel])).to(device)
+                    s_mat = model.head.arc_scale * out["word_cos"][sel]
+                    temp = args.distill_temp
+                    kl = F.kl_div(
+                        F.log_softmax(s_mat / temp, dim=-1),
+                        F.softmax(t_mat / temp, dim=-1),
+                        reduction="batchmean",
+                    ) * (temp * temp)
+                    loss = loss + args.distill_alpha * kl
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
             optimizer.step()
@@ -309,7 +423,7 @@ def main() -> None:
             best_epoch = epoch
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
 
-        print(
+        log_msg(
             f"Epoch {epoch:02d}/{args.epochs:02d} | loss={ep_loss / max(1, n_batches):.4f} "
             f"| val_word_acc={val_acc:.3f} val_neg_sep={val_neg_sep:.3f}"
         )
@@ -333,6 +447,10 @@ def main() -> None:
             "use_repulsion": not args.no_repulsion,
             "use_roots": not args.no_roots,
             "use_evt": not args.no_evt,
+            "min_snr_db": args.min_snr_db,
+            "max_snr_db": args.max_snr_db,
+            "extra_neg_train_files": n_extra_train_files,
+            "extra_neg_val_clips": len(extra_val_clips),
             "n_params": n_params,
             "best_epoch": best_epoch,
             "elapsed_sec": round(time.time() - t0, 1),
@@ -347,7 +465,8 @@ def main() -> None:
     if device.type == "mps":
         torch.mps.empty_cache()
 
-    print(json.dumps(test_metrics, ensure_ascii=False, indent=2))
+    log_msg(json.dumps(test_metrics, ensure_ascii=False, indent=2))
+    log_file.close()
 
 
 if __name__ == "__main__":
